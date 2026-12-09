@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fullshot</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="toolbar">
+        <div class="nav-group">
+          <button id="backBtn" class="icon" title="뒤로" disabled>‹</button>
+          <button id="forwardBtn" class="icon" title="앞으로" disabled>›</button>
+          <button id="reloadBtn" class="icon" title="새로고침">⟳</button>
+        </div>
+        <input
+          id="urlInput"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="URL 입력 (예: example.com)"
+        />
+        <span id="status" class="status">준비</span>
+        <button id="optionsBtn" class="ghost">옵션</button>
+        <button id="previewBtn" class="ghost" disabled>미리보기</button>
+        <button id="captureBtn" class="primary">캡쳐</button>
+        <div id="progressTrack"><div id="progressBar"></div></div>
+      </header>
+    </div>
+
+    <div id="overlay" class="overlay hidden">
+      <section id="optionsPanel" class="panel hidden">
+        <header class="panel-head">
+          <h2>캡쳐 옵션</h2>
+          <button id="optionsClose" class="icon" title="닫기">✕</button>
+        </header>
+        <div class="panel-body">
+          <div class="grid">
+            <label>
+              <span>출력 배율</span>
+              <select id="optScale">
+                <option value="1">1x (일반)</option>
+                <option value="2">2x (고해상도)</option>
+              </select>
+            </label>
+            <label>
+              <span>파일 형식</span>
+              <select id="optFormat">
+                <option value="png">PNG (무손실)</option>
+                <option value="jpeg">JPEG (작은 용량)</option>
+              </select>
+            </label>
+            <label id="qualityRow">
+              <span>JPEG 품질: <b id="qualityValue">90</b></span>
+              <input id="optQuality" type="range" min="30" max="100" step="1" value="90" />
+            </label>
+            <label>
+              <span>최대 스크롤 단계</span>
+              <input id="optMaxSteps" type="number" min="10" max="2000" step="10" value="240" />
+            </label>
+            <label>
+              <span>최대 픽셀 (백만)</span>
+              <input id="optMaxPixels" type="number" min="10" max="500" step="10" value="120" />
+            </label>
+          </div>
+
+          <div class="checks">
+            <label class="check"><input id="optAutoScroll" type="checkbox" checked /><span>지연 콘텐츠 자동 스크롤</span></label>
+            <label class="check"><input id="optExpandContainers" type="checkbox" checked /><span>내부 스크롤 컨테이너 펼치기</span></label>
+            <label class="check"><input id="optExpandIframes" type="checkbox" checked /><span>iframe 내부 문서 펼치기</span></label>
+            <label class="check"><input id="optDefix" type="checkbox" checked /><span>고정/스티키 요소 고정 해제</span></label>
+            <label class="check"><input id="optVirtualized" type="checkbox" checked /><span>가상화 리스트 별도 수집</span></label>
+          </div>
+
+          <p class="hint">
+            옵션은 다음 캡쳐부터 적용됩니다. 페이지가 매우 크면 배율이 자동으로 낮아질 수 있습니다.
+          </p>
+        </div>
+        <footer class="panel-foot">
+          <button id="optionsReset" class="ghost">기본값</button>
+          <button id="optionsApply" class="primary">적용</button>
+        </footer>
+      </section>
+
+      <section id="previewPanel" class="panel preview hidden">
+        <header class="panel-head">
+          <div>
+            <h2>캡쳐 미리보기</h2>
+            <p id="previewMeta" class="meta"></p>
+          </div>
+          <div class="actions">
+            <button id="copyBtn" class="ghost">클립보드 복사</button>
+            <button id="saveBtn" class="primary">저장</button>
+            <button id="previewClose" class="icon" title="닫기">✕</button>
+          </div>
+        </header>
+        <div id="previewWarnings" class="warnings hidden"></div>
+        <div class="preview-scroll">
+          <img id="previewImg" alt="캡쳐 결과" />
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
