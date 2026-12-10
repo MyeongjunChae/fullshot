@@ -56,8 +56,15 @@ export interface RegionShot {
   height: number
 }
 
-export interface RunOutput {
+export interface RunPart {
   png: Buffer
+  format: 'png' | 'jpeg'
+  pixelWidth: number
+  pixelHeight: number
+}
+
+export interface RunOutput {
+  parts: RunPart[]
   format: 'png' | 'jpeg'
   width: number
   height: number

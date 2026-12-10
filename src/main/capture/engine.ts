@@ -3,7 +3,7 @@ import type { WebContents } from 'electron'
 import type { CaptureOptions, CaptureProgress } from '../../shared/types'
 import { CdpClient, delay } from './cdp'
 import { expandIframes, restoreIframes, type IframeRestore } from './expander'
-import { captureVirtualizedRegions, overlayRegions } from './region'
+import { captureVirtualizedRegions, computeRegionPlacements } from './region'
 import {
   buildCall,
   pageAnalyze,
@@ -17,8 +17,8 @@ import {
   pageScrollFrame,
   pageUnlockScroll
 } from './scripts'
-import { Canvas } from './stitcher'
-import type { PageAnalysis, PageMeasure, RegionShot, RunOutput } from './types'
+import { overlayParts, StripedCanvas, type RasterPart } from './stitcher'
+import type { PageAnalysis, PageMeasure, RegionShot, RunOutput, RunPart } from './types'
 
 export class CaptureCancelledError extends Error {
   constructor() {
@@ -32,8 +32,26 @@ export interface CancelToken {
 
 export type ProgressFn = (progress: CaptureProgress) => void
 
-const MAX_TILES = 600
-const MAX_DIMENSION = 65_000
+const MAX_TILES = 1200
+const MAX_TOTAL_HEIGHT = 600_000
+const SEGMENT_HEIGHT = 30_000
+
+function pngDimensions(buffer: Buffer): { width: number; height: number } | null {
+  if (buffer.length < 24 || buffer.readUInt32BE(0) !== 0x89504e47) return null
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+}
+
+/** 뷰 캡쳐는 기기 픽셀(예: 1.1x)로 오므로 출력 배율에 맞춰 축소한다. */
+function fitShot(buffer: Buffer, width: number, height: number): Buffer {
+  const size = pngDimensions(buffer)
+  if (!size) return buffer
+  const targetWidth = Math.max(1, Math.round(width))
+  const targetHeight = Math.max(1, Math.round(height))
+  if (size.width === targetWidth && size.height === targetHeight) return buffer
+  const image = nativeImage.createFromBuffer(buffer)
+  if (image.isEmpty()) return buffer
+  return image.resize({ width: targetWidth, height: targetHeight, quality: 'best' }).toPNG()
+}
 
 export class CaptureEngine {
   constructor(private readonly wc: WebContents) {}
@@ -49,8 +67,8 @@ export class CaptureEngine {
       onProgress({ percent: Math.max(0, Math.min(100, Math.round(percent))), phase, message })
     }
 
-    let png: Buffer | null = null
-    let mode: 'single' | 'tiled' = 'single'
+    let rasterParts: RasterPart[] = []
+    let mode: 'single' | 'tiled' = 'tiled'
     let tiles = 0
     let effScale: number = options.scale
     let contentWidth = 0
@@ -171,6 +189,12 @@ export class CaptureEngine {
       await delay(300)
       report(62, 'prepare', '캡쳐 환경 설정')
       await cdp.send('Emulation.setScrollbarsHidden', { hidden: true }).catch(() => undefined)
+      // 페이지가 투명 배경인 영역(미도색 타일)이 검게 저장되지 않도록 흰색으로 고정.
+      await cdp
+        .send('Emulation.setDefaultBackgroundColorOverride', {
+          color: { r: 255, g: 255, b: 255, a: 1 }
+        })
+        .catch(() => undefined)
 
       const preMeasure = await cdp.evaluate<PageMeasure>(buildCall(pageMeasure), { timeoutMs: 10_000 })
       const viewport = {
@@ -217,9 +241,9 @@ export class CaptureEngine {
           `페이지가 너무 커서 캡쳐할 수 없습니다 (${contentWidth}x${contentHeight}px).`
         )
       }
-      if (pixelWidth > MAX_DIMENSION || pixelHeight > MAX_DIMENSION) {
+      if (pixelHeight > MAX_TOTAL_HEIGHT) {
         throw new Error(
-          `출력 이미지가 최대 크기를 초과합니다 (${pixelWidth}x${pixelHeight}px).`
+          `출력 이미지가 너무 깁니다 (${pixelWidth}x${pixelHeight}px). 최대 ${MAX_TOTAL_HEIGHT.toLocaleString()}px 까지 지원합니다.`
         )
       }
 
@@ -235,7 +259,7 @@ export class CaptureEngine {
       const rows = Math.max(1, Math.ceil(contentHeight / vh))
       if (cols * rows > MAX_TILES) {
         throw new Error(
-          `타일 수가 너무 많습니다 (${cols * rows}개). 배율을 낮추거나 페이지를 나눠 캡쳐하세요.`
+          `타일 수가 너무 많습니다 (${cols * rows}개). 배율을 낮추거나 최대 픽셀을 조정하세요.`
         )
       }
       if (rows > 1 && (await this.isScrollLocked(cdp))) {
@@ -244,7 +268,7 @@ export class CaptureEngine {
         )
       }
 
-      const canvas = new Canvas(pixelWidth, pixelHeight)
+      const builder = new StripedCanvas(pixelWidth, pixelHeight, SEGMENT_HEIGHT)
       let done = 0
       let warnedScroll = false
       for (let row = 0; row < rows; row += 1) {
@@ -264,7 +288,7 @@ export class CaptureEngine {
           await this.settleFrames(cdp)
           const clipWidth = Math.max(1, Math.min(vw, contentWidth - actual.x))
           const clipHeight = Math.max(1, Math.min(vh, contentHeight - actual.y))
-          const shot = await cdp.screenshot(
+          let shot = await cdp.screenshot(
             {
               format: 'png',
               captureBeyondViewport: false,
@@ -279,18 +303,29 @@ export class CaptureEngine {
             },
             60_000
           )
-          canvas.draw(shot, Math.round(actual.x * effScale), Math.round(actual.y * effScale))
+          shot = fitShot(shot, clipWidth * effScale, clipHeight * effScale)
+          builder.draw(shot, Math.round(actual.x * effScale), Math.round(actual.y * effScale))
           done += 1
           report(70 + (23 * done) / (rows * cols), 'capture', `타일 ${done}/${rows * cols}`)
         }
       }
+      rasterParts = builder.finish()
       if (regions.length > 0) {
-        await overlayRegions(cdp, canvas, regions, options.scale, effScale, warnings)
+        report(92, 'capture', '가상화 영역 합성')
+        const placements = await computeRegionPlacements(
+          cdp,
+          regions,
+          options.scale,
+          effScale,
+          warnings
+        )
+        rasterParts = overlayParts(rasterParts, placements)
       }
-      png = canvas.toBuffer()
       tiles = done
 
-      if (!png || png.length === 0) throw new Error('캡쳐 이미지가 비어 있습니다.')
+      if (rasterParts.length === 0 || rasterParts.every((part) => part.png.length === 0)) {
+        throw new Error('캡쳐 이미지가 비어 있습니다.')
+      }
     } finally {
       try {
         await restoreIframes(cdp, iframeRestores)
@@ -303,6 +338,7 @@ export class CaptureEngine {
         // ignore
       }
       try {
+        await cdp.send('Emulation.setDefaultBackgroundColorOverride', {}).catch(() => undefined)
         await cdp.send('Emulation.setScrollbarsHidden', { hidden: false })
       } catch {
         // ignore
@@ -310,40 +346,53 @@ export class CaptureEngine {
       cdp.detach()
     }
 
-    if (!png) throw new Error('캡쳐 결과가 없습니다.')
+    if (rasterParts.length === 0) throw new Error('캡쳐 결과가 없습니다.')
 
     report(96, 'encode', '이미지 인코딩')
-    let outputBuffer = png
+    const parts: RunPart[] = []
     let outputFormat: 'png' | 'jpeg' = 'png'
-    if (options.format === 'jpeg') {
-      try {
-        const image = nativeImage.createFromBuffer(png)
-        const jpeg = image.toJPEG(Math.max(1, Math.min(100, options.quality)))
-        if (jpeg.length > 0) {
-          outputBuffer = jpeg
-          outputFormat = 'jpeg'
-        } else {
+    for (let index = 0; index < rasterParts.length; index += 1) {
+      const part = rasterParts[index]!
+      let buffer = part.png
+      let format: 'png' | 'jpeg' = 'png'
+      if (options.format === 'jpeg') {
+        try {
+          const image = nativeImage.createFromBuffer(part.png)
+          const jpeg = image.toJPEG(Math.max(1, Math.min(100, options.quality)))
+          if (jpeg.length > 0) {
+            buffer = jpeg
+            format = 'jpeg'
+          } else {
+            warnings.push('JPEG 변환에 실패해 PNG로 저장합니다.')
+          }
+        } catch {
           warnings.push('JPEG 변환에 실패해 PNG로 저장합니다.')
         }
-      } catch {
-        warnings.push('JPEG 변환에 실패해 PNG로 저장합니다.')
       }
+      parts.push({
+        png: buffer,
+        format,
+        pixelWidth: part.width,
+        pixelHeight: part.height
+      })
+      report(96 + (3 * (index + 1)) / rasterParts.length, 'encode', `조각 인코딩 ${index + 1}/${rasterParts.length}`)
     }
+    outputFormat = parts.every((part) => part.format === 'jpeg') ? 'jpeg' : 'png'
 
-    const finalSize = nativeImage.createFromBuffer(outputBuffer).getSize()
-    if (!finalSize.width || !finalSize.height) {
+    const first = parts[0]
+    if (!first || !first.pixelWidth || !first.pixelHeight) {
       throw new Error('출력 이미지를 해석하지 못했습니다.')
     }
 
     report(100, 'done', '완료')
 
     return {
-      png: outputBuffer,
+      parts,
       format: outputFormat,
       width: contentWidth,
       height: contentHeight,
-      pixelWidth: finalSize.width,
-      pixelHeight: finalSize.height,
+      pixelWidth: Math.max(...parts.map((part) => part.pixelWidth)),
+      pixelHeight: parts.reduce((sum, part) => sum + part.pixelHeight, 0),
       stats: {
         mode,
         tiles,

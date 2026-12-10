@@ -54,9 +54,18 @@ export interface CaptureStats {
   regions: number
 }
 
+export interface CapturePart {
+  id: string
+  previewUrl: string
+  pixelWidth: number
+  pixelHeight: number
+  bytes: number
+}
+
 export interface CaptureResult {
   id: string
   previewUrl: string
+  parts: CapturePart[]
   width: number
   height: number
   pixelWidth: number
@@ -75,7 +84,7 @@ export interface FullshotApi {
   stop(): Promise<void>
   capture(options: CaptureOptions): Promise<CaptureResult>
   cancel(): Promise<void>
-  save(result: CaptureResult): Promise<string | null>
+  save(result: CaptureResult): Promise<string[] | null>
   copy(): Promise<boolean>
   setPageVisible(visible: boolean): Promise<void>
   onPageState(callback: (state: PageState) => void): () => void

@@ -15,7 +15,7 @@ const api: FullshotApi = {
   stop: () => ipcRenderer.invoke('browser:stop'),
   capture: (options: CaptureOptions) => ipcRenderer.invoke('capture:start', options) as Promise<CaptureResult>,
   cancel: () => ipcRenderer.invoke('capture:cancel'),
-  save: (result: CaptureResult) => ipcRenderer.invoke('capture:save', result) as Promise<string | null>,
+  save: (result: CaptureResult) => ipcRenderer.invoke('capture:save', result) as Promise<string[] | null>,
   copy: () => ipcRenderer.invoke('capture:copy') as Promise<boolean>,
   setPageVisible: (visible: boolean) => ipcRenderer.invoke('ui:pageVisible', visible),
   onPageState: (callback: (state: PageState) => void) => {

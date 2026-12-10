@@ -1,6 +1,6 @@
 import { CdpClient, delay } from './cdp'
 import { buildCall, pageElementRect, pageElementScrollSize, pageSetScroll } from './scripts'
-import { Canvas } from './stitcher'
+import { Canvas, type PartPlacement } from './stitcher'
 import type { PageAnalysis, RegionShot } from './types'
 
 const MAX_REGIONS = 3
@@ -169,14 +169,14 @@ export async function captureVirtualizedRegions(
   return regions
 }
 
-export async function overlayRegions(
+export async function computeRegionPlacements(
   cdp: CdpClient,
-  canvas: Canvas,
   regions: RegionShot[],
   scale: number,
   effectiveScale: number,
   warnings: string[]
-): Promise<void> {
+): Promise<PartPlacement[]> {
+  const placements: PartPlacement[] = []
   for (const region of regions) {
     try {
       if (Math.abs(effectiveScale - scale) > 0.001) {
@@ -194,9 +194,16 @@ export async function overlayRegions(
         warnings.push('가상화 영역 레이아웃이 달라져 오버레이를 생략했습니다.')
         continue
       }
-      canvas.draw(region.png, Math.round(rect.x * effectiveScale), Math.round(rect.y * effectiveScale))
+      placements.push({
+        png: region.png,
+        width: Math.round(region.width * effectiveScale),
+        height: Math.round(region.height * effectiveScale),
+        x: Math.round(rect.x * effectiveScale),
+        y: Math.round(rect.y * effectiveScale)
+      })
     } catch (error) {
       warnings.push(`가상화 영역 합성 실패: ${(error as Error).message}`)
     }
   }
+  return placements
 }

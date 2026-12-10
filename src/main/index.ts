@@ -12,14 +12,20 @@ import {
   shell
 } from 'electron'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
-import type { CaptureOptions, CaptureResult, PageState } from '../shared/types'
+import { join, parse as parsePath } from 'node:path'
+import type { CaptureOptions, CapturePart, CaptureResult, PageState } from '../shared/types'
 import { DEFAULT_CAPTURE_OPTIONS } from '../shared/types'
 import { CaptureEngine, type CancelToken } from './capture/engine'
 
 const TOOLBAR_HEIGHT = 60
 const PARTITION = 'persist:fullshot'
 const SMOKE_TEST = process.argv.includes('--smoke-test')
+const ANALYZE_ONLY = process.argv.includes('--analyze')
+const RAW_MODE = process.argv.includes('--raw')
+const CAPTURE_URL_ARG = process.argv
+  .find((arg) => arg.startsWith('--url='))
+  ?.slice('--url='.length)
+  .trim()
 
 const WELCOME_HTML = `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8" />
@@ -70,15 +76,20 @@ let mainWindow: BrowserWindow | null = null
 let pageView: WebContentsView | null = null
 let pageVisible = true
 let captureToken: CancelToken | null = null
-let previewPath: string | null = null
-let previewMime = 'image/png'
+const previewMap = new Map<string, { path: string; mime: string }>()
 let lastCapture: {
   id: string
-  buffer: Buffer
   format: 'png' | 'jpeg'
   result: CaptureResult
-  tempPath: string
+  parts: Array<{
+    buffer: Buffer
+    format: 'png' | 'jpeg'
+    tempPath: string
+    previewPath: string
+    previewMime: string
+  }>
 } | null = null
+const PREVIEW_WIDTH = 800
 
 function layout(): void {
   if (!mainWindow || !pageView) return
@@ -207,9 +218,11 @@ function createPageView(): void {
   })
 
   layout()
-  void wc
-    .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(WELCOME_HTML)}`)
-    .catch(() => undefined)
+  if (!SMOKE_TEST && !CAPTURE_URL_ARG) {
+    void wc
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(WELCOME_HTML)}`)
+      .catch(() => undefined)
+  }
 }
 
 async function startCapture(options: CaptureOptions): Promise<CaptureResult> {
@@ -250,29 +263,83 @@ async function startCapture(options: CaptureOptions): Promise<CaptureResult> {
   try {
     const output = await engine.run(options, onProgress, token)
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    const extension = output.format === 'jpeg' ? 'jpg' : 'png'
-    const tempPath = join(app.getPath('temp'), `fullshot-${id}.${extension}`)
-    await fs.writeFile(tempPath, output.png)
+    const multi = output.parts.length > 1
+    const stored: Array<{
+      buffer: Buffer
+      format: 'png' | 'jpeg'
+      tempPath: string
+      previewPath: string
+      previewMime: string
+    }> = []
+    const captureParts: CapturePart[] = []
+    let totalBytes = 0
+
+    for (let index = 0; index < output.parts.length; index += 1) {
+      const part = output.parts[index]!
+      const extension = part.format === 'jpeg' ? 'jpg' : 'png'
+      const key = multi ? `${id}-${index + 1}` : id
+      const tempPath = join(app.getPath('temp'), `fullshot-${key}.${extension}`)
+      await fs.writeFile(tempPath, part.png)
+      totalBytes += part.png.length
+
+      // 미리보기는 화면 표시용으로 축소해 메모리 사용을 억제한다.
+      let previewPath = tempPath
+      let previewMime = part.format === 'jpeg' ? 'image/jpeg' : 'image/png'
+      try {
+        const image = nativeImage.createFromBuffer(part.png)
+        if (!image.isEmpty() && image.getSize().width > PREVIEW_WIDTH) {
+          const preview = image.resize({ width: PREVIEW_WIDTH, quality: 'good' }).toPNG()
+          if (preview.length > 0) {
+            previewPath = join(app.getPath('temp'), `fullshot-${key}-preview.png`)
+            await fs.writeFile(previewPath, preview)
+            previewMime = 'image/png'
+          }
+        }
+      } catch {
+        // 미리보기 축소 실패 시 원본을 그대로 사용한다.
+      }
+
+      stored.push({ buffer: part.png, format: part.format, tempPath, previewPath, previewMime })
+      captureParts.push({
+        id: key,
+        previewUrl: `fullshot://preview/${key}`,
+        pixelWidth: part.pixelWidth,
+        pixelHeight: part.pixelHeight,
+        bytes: part.png.length
+      })
+    }
 
     if (lastCapture) {
-      await fs.unlink(lastCapture.tempPath).catch(() => undefined)
+      for (const part of lastCapture.parts) {
+        await fs.unlink(part.tempPath).catch(() => undefined)
+        if (part.previewPath !== part.tempPath) {
+          await fs.unlink(part.previewPath).catch(() => undefined)
+        }
+      }
     }
-    previewPath = tempPath
-    previewMime = output.format === 'jpeg' ? 'image/jpeg' : 'image/png'
+    previewMap.clear()
+    for (let index = 0; index < captureParts.length; index += 1) {
+      const item = stored[index]!
+      previewMap.set(captureParts[index]!.id, {
+        path: item.previewPath,
+        mime: item.previewMime
+      })
+    }
 
     const result: CaptureResult = {
       id,
-      previewUrl: `fullshot://preview/${id}.${extension}`,
+      previewUrl: captureParts[0]!.previewUrl,
+      parts: captureParts,
       width: output.width,
       height: output.height,
       pixelWidth: output.pixelWidth,
       pixelHeight: output.pixelHeight,
       format: output.format,
-      bytes: output.png.length,
+      bytes: totalBytes,
       stats: output.stats,
       warnings: output.warnings
     }
-    lastCapture = { id, buffer: output.png, format: output.format, result, tempPath }
+    lastCapture = { id, format: output.format, result, parts: stored }
     return result
   } finally {
     wc.removeListener('did-start-navigation', navigationGuard)
@@ -295,7 +362,7 @@ function defaultFileName(): string {
   return `fullshot-${host}-${stamp}.${extension}`
 }
 
-async function saveCapture(result: CaptureResult): Promise<string | null> {
+async function saveCapture(result: CaptureResult): Promise<string[] | null> {
   if (!lastCapture || lastCapture.id !== result.id || !mainWindow) {
     throw new Error('저장할 캡쳐가 없습니다.')
   }
@@ -312,8 +379,23 @@ async function saveCapture(result: CaptureResult): Promise<string | null> {
     ]
   })
   if (dialogResult.canceled || !dialogResult.filePath) return null
-  await fs.writeFile(dialogResult.filePath, lastCapture.buffer)
-  return dialogResult.filePath
+
+  if (lastCapture.parts.length === 1) {
+    await fs.writeFile(dialogResult.filePath, lastCapture.parts[0]!.buffer)
+    return [dialogResult.filePath]
+  }
+
+  const parsed = parsePath(dialogResult.filePath)
+  const written: string[] = []
+  for (let index = 0; index < lastCapture.parts.length; index += 1) {
+    const part = lastCapture.parts[index]!
+    const partExtension = part.format === 'jpeg' ? 'jpg' : 'png'
+    const fileName = `${parsed.name}-${index + 1}.${partExtension}`
+    const filePath = join(parsed.dir, fileName)
+    await fs.writeFile(filePath, part.buffer)
+    written.push(filePath)
+  }
+  return written
 }
 
 function registerIpc(): void {
@@ -361,8 +443,8 @@ function registerIpc(): void {
   ipcMain.handle('capture:save', (_event, result: CaptureResult) => saveCapture(result))
 
   ipcMain.handle('capture:copy', () => {
-    if (!lastCapture) return false
-    const image = nativeImage.createFromBuffer(lastCapture.buffer)
+    if (!lastCapture || lastCapture.parts.length === 0) return false
+    const image = nativeImage.createFromBuffer(lastCapture.parts[0]!.buffer)
     if (image.isEmpty()) return false
     clipboard.writeImage(image)
     return true
@@ -373,13 +455,18 @@ function registerPreviewProtocol(): void {
   protocol.handle('fullshot', async (request) => {
     try {
       const url = new URL(request.url)
-      if (url.hostname !== 'preview' || !previewPath) {
+      if (url.hostname !== 'preview') {
         return new Response('Not found', { status: 404 })
       }
-      const data = await fs.readFile(previewPath)
+      const key = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+      const entry = previewMap.get(key)
+      if (!entry) {
+        return new Response('Not found', { status: 404 })
+      }
+      const data = await fs.readFile(entry.path)
       return new Response(new Uint8Array(data), {
         headers: {
-          'content-type': previewMime,
+          'content-type': entry.mime,
           'cache-control': 'no-store'
         }
       })
@@ -404,7 +491,7 @@ app.whenReady().then(() => {
   createWindow()
   createPageView()
 
-  if (SMOKE_TEST) {
+  if (SMOKE_TEST || CAPTURE_URL_ARG) {
     void runSmokeTest()
   }
 
@@ -422,32 +509,105 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   if (lastCapture) {
-    void fs.unlink(lastCapture.tempPath).catch(() => undefined)
+    for (const part of lastCapture.parts) {
+      void fs.unlink(part.tempPath).catch(() => undefined)
+      if (part.previewPath !== part.tempPath) {
+        void fs.unlink(part.previewPath).catch(() => undefined)
+      }
+    }
   }
 })
 
 async function runSmokeTest(): Promise<void> {
   if (!pageView || !mainWindow) return
+  const targetUrl = CAPTURE_URL_ARG
   try {
     mainWindow.setAlwaysOnTop(true, 'screen-saver')
     mainWindow.show()
     mainWindow.focus()
     mainWindow.moveTop()
     await new Promise((resolve) => setTimeout(resolve, 800))
-    await pageView.webContents.loadFile(join(app.getAppPath(), 'test', 'smoke.html'))
-    await new Promise((resolve) => setTimeout(resolve, 1500))
+
+    if (targetUrl) {
+      await pageView.webContents.loadURL(targetUrl)
+    } else {
+      await pageView.webContents.loadFile(join(app.getAppPath(), 'test', 'smoke.html'))
+    }
+    // 네트워크/이미지 로딩이 끝날 시간을 넉넉히 준다.
+    await new Promise((resolve) => setTimeout(resolve, targetUrl ? 6000 : 1500))
+
+    if (ANALYZE_ONLY) {
+      const info = await pageView.webContents.executeJavaScript(
+        `(() => {
+          const all = [...document.querySelectorAll('*')]
+          const scrollables = all
+            .filter((el) => {
+              const cs = getComputedStyle(el)
+              return /(auto|scroll|overlay)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 8
+            })
+            .map((el) => ({
+              tag: el.tagName.toLowerCase(),
+              cls: (el.className && String(el.className).slice(0, 60)) || '',
+              id: el.id || '',
+              scrollH: el.scrollHeight,
+              clientH: el.clientHeight
+            }))
+            .sort((a, b) => b.scrollH - a.scrollH)
+            .slice(0, 20)
+          return {
+            url: location.href,
+            title: document.title,
+            docHeight: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0),
+            bodyHeight: document.body ? document.body.scrollHeight : 0,
+            viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+            imgCount: document.images.length,
+            iframes: document.querySelectorAll('iframe').length,
+            scrollables
+          }
+        })()`,
+        true
+      )
+      console.log('PAGE_INFO ' + JSON.stringify(info))
+      app.quit()
+      return
+    }
+
+    const options = RAW_MODE
+      ? {
+          ...DEFAULT_CAPTURE_OPTIONS,
+          autoScroll: false,
+          expandContainers: false,
+          expandIframes: false,
+          defix: false,
+          captureVirtualized: false,
+          maxPixels: 300_000_000
+        }
+      : { ...DEFAULT_CAPTURE_OPTIONS, maxPixels: 300_000_000 }
+
     const engine = new CaptureEngine(pageView.webContents)
-    const output = await engine.run(
-      { ...DEFAULT_CAPTURE_OPTIONS, maxPixels: 200_000_000 },
-      () => undefined,
-      { cancelled: false }
-    )
+    const output = await engine.run(options, () => undefined, { cancelled: false })
     const outDir = join(app.getAppPath(), 'test-output')
     await fs.mkdir(outDir, { recursive: true })
-    await fs.writeFile(join(outDir, 'smoke.png'), output.png)
+    const baseName = targetUrl ? 'capture' : 'smoke'
+    const files: string[] = []
+    for (let index = 0; index < output.parts.length; index += 1) {
+      const part = output.parts[index]!
+      const extension = part.format === 'jpeg' ? 'jpg' : 'png'
+      const fileName =
+        output.parts.length > 1 ? `${baseName}-${index + 1}.${extension}` : `${baseName}.${extension}`
+      await fs.writeFile(join(outDir, fileName), part.png)
+      files.push(fileName)
+    }
     console.log(
       'SMOKE_RESULT ' +
         JSON.stringify({
+          url: targetUrl ?? 'test/smoke.html',
+          files,
+          parts: output.parts.map((part) => ({
+            width: part.pixelWidth,
+            height: part.pixelHeight,
+            bytes: part.png.length
+          })),
           width: output.width,
           height: output.height,
           pixelWidth: output.pixelWidth,

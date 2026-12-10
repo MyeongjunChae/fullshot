@@ -261,7 +261,14 @@ export async function pageScrollDocument(options: {
     }
     if (atBottom && stable >= options.stableRounds) break
 
-    const step = Math.max(200, Math.floor(viewportHeight * options.stepRatio))
+    const remainingSteps = Math.max(1, options.maxSteps - steps)
+    const remainingHeight = Math.max(0, height - y)
+    // 단계 수 한도 안에서 문서 끝까지 도달하도록 보폭을 자동 확대한다.
+    const stride = Math.max(
+      Math.floor(viewportHeight * options.stepRatio),
+      Math.ceil(remainingHeight / remainingSteps)
+    )
+    const step = Math.max(200, stride)
     y = Math.min(y + step, height)
     window.scrollTo(0, y)
     await sleep(options.waitMs)

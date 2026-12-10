@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fullshot tall test</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: #ffffff; }
+      .band {
+        position: relative;
+        height: 1000px;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        padding-right: 160px;
+        border-bottom: 3px solid #000;
+        font: 700 64px/1 'Segoe UI', sans-serif;
+        color: #10203a;
+      }
+      .band .tag {
+        position: absolute;
+        right: 24px;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 28px;
+      }
+      .band .bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 8px;
+        background: #000;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bands"></div>
+    <script>
+      const bands = document.getElementById('bands')
+      for (let i = 0; i < 65; i += 1) {
+        const el = document.createElement('div')
+        el.className = 'band'
+        const hue = (i * 37) % 360
+        el.style.background = `hsl(${hue} 55% 72%)`
+        el.innerHTML = `<div class="bar"></div><div class="tag">BAND ${i} / RIGHT EDGE</div>`
+        bands.appendChild(el)
+      }
+    </script>
+  </body>
+</html>

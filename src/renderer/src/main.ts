@@ -21,7 +21,7 @@ const progressBar = $<HTMLDivElement>('progressBar')
 const overlay = $<HTMLDivElement>('overlay')
 const optionsPanel = $<HTMLElement>('optionsPanel')
 const previewPanel = $<HTMLElement>('previewPanel')
-const previewImg = $<HTMLImageElement>('previewImg')
+const previewList = $<HTMLDivElement>('previewList')
 const previewMeta = $<HTMLParagraphElement>('previewMeta')
 const previewWarnings = $<HTMLDivElement>('previewWarnings')
 const previewScroll = document.querySelector('.preview-scroll') as HTMLDivElement
@@ -177,12 +177,29 @@ async function doCapture(): Promise<void> {
 }
 
 async function showPreview(result: CaptureResult): Promise<void> {
-  previewImg.src = `${result.previewUrl}?v=${result.id}`
+  previewList.innerHTML = ''
+  const multi = result.parts.length > 1
+  for (let index = 0; index < result.parts.length; index += 1) {
+    const part = result.parts[index]!
+    if (multi) {
+      const label = document.createElement('div')
+      label.className = 'part-label'
+      label.textContent = `조각 ${index + 1} / ${result.parts.length}`
+      previewList.appendChild(label)
+    }
+    const img = document.createElement('img')
+    img.alt = multi ? `캡쳐 결과 ${index + 1}` : '캡쳐 결과'
+    img.loading = 'lazy'
+    img.decoding = 'async'
+    img.src = `${part.previewUrl}?v=${result.id}`
+    previewList.appendChild(img)
+  }
   const dimensions = `${result.pixelWidth.toLocaleString()} × ${result.pixelHeight.toLocaleString()} px`
   const cssSize = `${result.width.toLocaleString()} × ${result.height.toLocaleString()} CSS px`
   const duration = `${(result.stats.durationMs / 1000).toFixed(1)}s`
   const mode = result.stats.mode === 'tiled' ? `타일 ${result.stats.tiles}개` : '단일 샷'
-  previewMeta.textContent = `${dimensions} · ${cssSize} · ${formatBytes(result.bytes)} · ${duration} · ${mode}`
+  const split = multi ? ` · ${result.parts.length}개 분할` : ''
+  previewMeta.textContent = `${dimensions} · ${cssSize} · ${formatBytes(result.bytes)} · ${duration} · ${mode}${split}`
   previewWarnings.innerHTML = ''
   if (result.warnings.length > 0) {
     previewWarnings.classList.remove('hidden')
@@ -204,7 +221,7 @@ async function showPreview(result: CaptureResult): Promise<void> {
 
 async function closePreview(): Promise<void> {
   overlay.classList.add('hidden')
-  previewImg.removeAttribute('src')
+  previewList.innerHTML = ''
   await window.api.setPageVisible(true)
 }
 
@@ -227,7 +244,7 @@ async function closeOptions(applyChanges: boolean): Promise<void> {
 
 function closeOverlay(restorePage: boolean): void {
   overlay.classList.add('hidden')
-  previewImg.removeAttribute('src')
+  previewList.innerHTML = ''
   if (restorePage) void window.api.setPageVisible(true)
 }
 
@@ -275,8 +292,9 @@ $('previewClose').addEventListener('click', () => void closePreview())
 $('saveBtn').addEventListener('click', async () => {
   if (!lastResult) return
   try {
-    const filePath = await window.api.save(lastResult)
-    if (filePath) setStatus(`저장됨: ${filePath}`)
+    const files = await window.api.save(lastResult)
+    if (files && files.length === 1) setStatus(`저장됨: ${files[0]}`)
+    else if (files && files.length > 1) setStatus(`저장됨: ${files.length}개 조각 · ${files[0]} …`)
   } catch (error) {
     setStatus(cleanError(error), true)
   }
@@ -285,7 +303,12 @@ $('saveBtn').addEventListener('click', async () => {
 $('copyBtn').addEventListener('click', async () => {
   try {
     const copied = await window.api.copy()
-    setStatus(copied ? '클립보드에 복사했습니다.' : '클립보드 복사에 실패했습니다.', !copied)
+    const multi = (lastResult?.parts.length ?? 1) > 1
+    if (copied) {
+      setStatus(multi ? '첫 번째 조각을 클립보드에 복사했습니다.' : '클립보드에 복사했습니다.')
+    } else {
+      setStatus('클립보드 복사에 실패했습니다.', true)
+    }
   } catch (error) {
     setStatus(cleanError(error), true)
   }

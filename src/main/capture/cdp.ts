@@ -94,7 +94,9 @@ export class CdpClient {
     const response = await withTimeout(
       this.send<{ data: string }>('Page.captureScreenshot', {
         format: 'png',
-        fromSurface: true,
+        // fromSurface 는 클립 배율/미도색 타일 문제로 멈추거나 투명 영역을
+        // 돌려주는 경우가 있어 뷰 기반 캡쳐를 사용한다.
+        fromSurface: false,
         ...params
       }),
       timeoutMs,
