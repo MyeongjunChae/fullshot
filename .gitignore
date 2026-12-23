@@ -7,3 +7,4 @@ test-output/
 Thumbs.db
 .vscode/
 .idea/
+electron.vite.config.*.mjs
